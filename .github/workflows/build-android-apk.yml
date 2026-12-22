@@ -38,13 +38,22 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK (Command-line Tools, Platform 35, Build Tools 35.0.0)
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install Android SDK 35 platform and build-tools
+      - name: Verify Android SDK installation
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "Using Android SDK at: $SDK_ROOT"
+          test -n "$SDK_ROOT"
+          test -d "$SDK_ROOT/cmdline-tools"
+          test -d "$SDK_ROOT/platform-tools"
+          test -d "$SDK_ROOT/platforms/android-35"
+          test -d "$SDK_ROOT/build-tools/35.0.0"
+          sdkmanager --list_installed
 
       - name: Set up Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
@@ -85,7 +94,8 @@ jobs:
         working-directory: android-app
         run: |
           echo "=== Copy this SHA-1 into Firebase Console for com.pyari.ai ==="
-          gradle signingReport --no-daemon | awk '/Variant: debug/{flag=1} /----------/{flag=0} flag && /SHA1:|SHA-256:|Alias:/' || true
+          gradle signingReport --no-daemon > "$RUNNER_TEMP/signing-report.txt"
+          awk '/Variant: debug/{flag=1} /----------/{flag=0} flag && /SHA1:|SHA-256:|Alias:/' "$RUNNER_TEMP/signing-report.txt"
 
       - name: Build Google Play Store Release AAB
         if: github.event_name == 'push' || inputs.build_target == 'aab' || inputs.build_target == 'both' || inputs.build_target == ''
@@ -96,10 +106,17 @@ jobs:
           PYARI_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle bundleRelease --no-daemon --stacktrace
 
-      - name: Verify Build Outputs
+      - name: Verify Debug APK output
+        if: github.event_name == 'push' || inputs.build_target == 'apk' || inputs.build_target == 'both' || inputs.build_target == ''
         run: |
-          ls -lh android-app/app/build/outputs/apk/debug/app-debug.apk || true
-          ls -lh android-app/app/build/outputs/bundle/release/app-release.aab || true
+          test -f android-app/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android-app/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Verify Play Store AAB output
+        if: github.event_name == 'push' || inputs.build_target == 'aab' || inputs.build_target == 'both' || inputs.build_target == ''
+        run: |
+          test -f android-app/app/build/outputs/bundle/release/app-release.aab
+          ls -lh android-app/app/build/outputs/bundle/release/app-release.aab
 
       - name: Upload Debug APK artifact
         if: github.event_name == 'push' || inputs.build_target == 'apk' || inputs.build_target == 'both' || inputs.build_target == ''
