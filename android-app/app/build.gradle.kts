@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Optional permanent HTTPS backend origin for Gemini AI & Live Voice API calls.
+// Provided safely at build time via environment variable / GitHub Secret (never hardcodes a temporary preview URL).
+val rawApiBaseUrl = (System.getenv("PYARI_API_BASE_URL") ?: "").trim().trimEnd('/')
+val safeApiBaseUrl = if (rawApiBaseUrl.startsWith("https://")) rawApiBaseUrl else ""
+val escapedApiBaseUrl = safeApiBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+
 val releaseKeystorePath = System.getenv("PYARI_KEYSTORE_PATH")
 val releaseKeystorePassword = System.getenv("PYARI_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("PYARI_KEY_ALIAS")
@@ -22,14 +28,15 @@ android {
         applicationId = "com.pyari.ai"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
-        // Hosted Pyari AI web app URL (keeps Gemini API key strictly on the server).
+        // Permanent HTTPS production backend origin for /api/chat and /api/live.
+        // Empty by default until you publish your backend server — the app UI loads locally from APK assets.
         buildConfigField(
             "String",
-            "PYARI_APP_URL",
-            "\"https://ais-pre-sf24d7oq7e7qz5bfocs6mx-939033715629.asia-northeast1.run.app\""
+            "PYARI_API_BASE_URL",
+            "\"$escapedApiBaseUrl\""
         )
 
         // Public Google OAuth Web Client ID from Firebase project (teak-capsule-14cnq).

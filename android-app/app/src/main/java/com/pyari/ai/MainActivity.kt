@@ -32,6 +32,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -57,34 +58,39 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.lifecycleScope
+import androidx.webkit.WebViewAssetLoader
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 /**
- * Full-experience native Android host for Pyari AI (com.pyari.ai).
- * - Standalone Android app with pure white native Splash Screen & Adaptive Icons.
- * - Origin-checked native bridges:
- *   1. Credential Manager Google Sign-In (Firebase Authentication)
- *   2. Native ClipboardManager copy, Android Share Sheet, haptic feedback & Toast
- *   3. Optional Background Voice Assistant (strictly OFF by default; explicit opt-in)
- * - Smart hardware/gesture Back navigation across SPA modals/drawers + double-back exit guard.
- * - Live ConnectivityManager auto-reconnect when internet returns from offline state.
- * - Low-RAM renderer crash recovery (onRenderProcessGone) for budget Android phones.
+ * Self-contained native Android host for Pyari AI (com.pyari.ai).
+ * - Loads HTML/CSS/JS/images directly from bundled APK assets (assets/www/) via
+ *   AndroidX WebViewAssetLoader over the virtual HTTPS origin:
+ *   https://appassets.androidplatform.net/index.html
+ * - Zero dependency on temporary Google AI Studio preview URLs (eliminates ERR_HTTP_RESPONSE_CODE_FAILURE).
+ * - Uses native Credential Manager Google Sign-In, ClipboardManager, Share Sheet,
+ *   optional Background Voice Assistant (default OFF), SPA-aware Back button + double-back exit,
+ *   native Splash Screen, edge-to-edge display cutout insets, and low-RAM renderer crash recovery.
  */
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val LOCAL_ASSET_HOST = "appassets.androidplatform.net"
+        private const val LOCAL_START_URL = "https://$LOCAL_ASSET_HOST/index.html"
+        private const val ASSET_WWW_ROOT = "www"
+    }
 
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
     private lateinit var offlineView: LinearLayout
     private lateinit var retryButton: Button
     private lateinit var credentialManager: CredentialManager
-
-    private val appUrl: String = BuildConfig.PYARI_APP_URL
-    private val appHost: String? by lazy { Uri.parse(appUrl).host }
+    private lateinit var assetLoader: WebViewAssetLoader
 
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
@@ -93,7 +99,7 @@ class MainActivity : AppCompatActivity() {
 
     private var isInitialPageSettled: Boolean = false
     private var splashStartTimeMs: Long = 0L
-    private var isShowingOffline: Boolean = false
+    private var isShowingErrorOverlay: Boolean = false
     private var lastBackPressedMs: Long = 0L
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered: Boolean = false
@@ -101,8 +107,8 @@ class MainActivity : AppCompatActivity() {
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             runOnUiThread {
-                if (isShowingOffline && !isFinishing && !isDestroyed) {
-                    reloadAppFromOffline()
+                if (isShowingErrorOverlay && !isFinishing && !isDestroyed) {
+                    reloadLocalApp()
                 }
             }
         }
@@ -193,14 +199,15 @@ class MainActivity : AppCompatActivity() {
         val splashScreen = installSplashScreen()
         splashStartTimeMs = SystemClock.elapsedRealtime()
         splashScreen.setKeepOnScreenCondition {
-            !isInitialPageSettled && (SystemClock.elapsedRealtime() - splashStartTimeMs) < 1200L
+            !isInitialPageSettled && (SystemClock.elapsedRealtime() - splashStartTimeMs) < 1000L
         }
 
         super.onCreate(savedInstanceState)
 
         credentialManager = CredentialManager.create(this)
+        assetLoader = buildBundledAssetLoader()
 
-        // Pure white edge-to-edge appearance with dark system bar icons.
+        // Clean pure-white fullscreen appearance respecting notches and system bars.
         WindowCompat.setDecorFitsSystemWindows(window, true)
         @Suppress("DEPRECATION")
         window.statusBarColor = Color.WHITE
@@ -215,8 +222,10 @@ class MainActivity : AppCompatActivity() {
 
         val root = findViewById<View>(R.id.root_container)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            view.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             insets
         }
 
@@ -249,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
         }
 
-        // Expose minimal, origin-checked native bridges.
+        // Expose minimal, origin-checked native bridges strictly to the bundled origin.
         webView.addJavascriptInterface(PyariAuthBridge(), "PyariAndroidAuth")
         webView.addJavascriptInterface(PyariAssistantBridge(), "PyariAndroidAssistant")
         webView.addJavascriptInterface(PyariAppBridge(), "PyariAndroidApp")
@@ -266,7 +275,8 @@ class MainActivity : AppCompatActivity() {
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                progressBar.visibility = if (newProgress in 1..99 && !isShowingOffline) View.VISIBLE else View.GONE
+                progressBar.visibility =
+                    if (newProgress in 1..99 && !isShowingErrorOverlay) View.VISIBLE else View.GONE
                 progressBar.progress = newProgress
                 if (newProgress >= 80) {
                     isInitialPageSettled = true
@@ -278,8 +288,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     val reqHost = request.origin?.host
                     val trusted = request.origin?.scheme.equals("https", ignoreCase = true) &&
-                        appHost != null &&
-                        reqHost.equals(appHost, ignoreCase = true)
+                        reqHost.equals(LOCAL_ASSET_HOST, ignoreCase = true)
 
                     if (!trusted) {
                         request.deny()
@@ -342,6 +351,24 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url ?: return null
+                // Serve local app HTML/CSS/JS/assets from APK bundle instantaneously.
+                if (url.scheme.equals("https", ignoreCase = true) &&
+                    url.host.equals(LOCAL_ASSET_HOST, ignoreCase = true)
+                ) {
+                    val path = url.encodedPath ?: "/"
+                    if (path.startsWith("/api/")) {
+                        return null
+                    }
+                    return assetLoader.shouldInterceptRequest(url)
+                }
+                return null
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -351,8 +378,7 @@ class MainActivity : AppCompatActivity() {
 
                 if (scheme == "https") {
                     val host = uri.host?.lowercase() ?: ""
-                    val isAppHost = appHost != null && host == appHost?.lowercase()
-                    if (isAppHost) {
+                    if (host == LOCAL_ASSET_HOST) {
                         return false
                     }
                     openExternal(uri)
@@ -369,7 +395,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 isInitialPageSettled = true
                 progressBar.visibility = View.GONE
-                if (isNetworkAvailable() && !isShowingOffline) {
+                if (!isShowingErrorOverlay) {
                     offlineView.visibility = View.GONE
                     webView.visibility = View.VISIBLE
                 }
@@ -380,17 +406,22 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
+                // Only show native fallback if the main local document itself fails to load.
                 if (request?.isForMainFrame == true) {
-                    val code = error?.errorCode ?: 0
-                    val isOfflineError = code == ERROR_HOST_LOOKUP ||
-                        code == ERROR_CONNECT ||
-                        code == ERROR_TIMEOUT ||
-                        code == ERROR_IO ||
-                        !isNetworkAvailable()
-                    if (isOfflineError) {
-                        isInitialPageSettled = true
-                        showOfflineState()
-                    }
+                    isInitialPageSettled = true
+                    showErrorOverlay()
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                // Prevent Android's ugly raw ERR_HTTP_RESPONSE_CODE_FAILURE page on main-frame failures.
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
+                    isInitialPageSettled = true
+                    showErrorOverlay()
                 }
             }
 
@@ -398,7 +429,7 @@ class MainActivity : AppCompatActivity() {
                 view: WebView?,
                 detail: RenderProcessGoneDetail?
             ): Boolean {
-                // Recover smoothly on low-RAM Android devices instead of crashing.
+                // Recover gracefully on low-RAM Android devices instead of crashing.
                 if (view == null) return false
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
@@ -410,16 +441,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         retryButton.setOnClickListener {
-            if (isNetworkAvailable()) {
-                reloadAppFromOffline()
-            } else {
-                Toast.makeText(this, getString(R.string.offline_title), Toast.LENGTH_SHORT).show()
-            }
+            reloadLocalApp()
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isShowingOffline) {
+                if (isShowingErrorOverlay) {
                     handleDoubleBackExit()
                     return
                 }
@@ -438,15 +465,86 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // Always load directly from bundled local APK assets — works immediately even offline.
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
+            val current = webView.url ?: ""
+            if (!current.startsWith("https://$LOCAL_ASSET_HOST")) {
+                webView.loadUrl(LOCAL_START_URL)
+            }
             isInitialPageSettled = true
-        } else if (isNetworkAvailable()) {
-            webView.loadUrl(appUrl)
         } else {
-            isInitialPageSettled = true
-            showOfflineState()
+            webView.loadUrl(LOCAL_START_URL)
         }
+    }
+
+    private fun buildBundledAssetLoader(): WebViewAssetLoader {
+        val localHandler = WebViewAssetLoader.PathHandler { rawPath ->
+            val sanitized = rawPath
+                .substringBefore('?')
+                .substringBefore('#')
+                .trimStart('/')
+
+            if (sanitized.contains("..")) {
+                return@PathHandler null
+            }
+
+            val requestedPath = if (sanitized.isEmpty()) "index.html" else sanitized
+            val assetPath = "$ASSET_WWW_ROOT/$requestedPath"
+
+            tryOpenAssetResponse(assetPath) ?: run {
+                // SPA fallback only for extension-less routes (never for missing JS/CSS/images).
+                val fileName = requestedPath.substringAfterLast('/')
+                if (!fileName.contains('.')) {
+                    tryOpenAssetResponse("$ASSET_WWW_ROOT/index.html")
+                } else {
+                    null
+                }
+            }
+        }
+
+        return WebViewAssetLoader.Builder()
+            .setDomain(LOCAL_ASSET_HOST)
+            .addPathHandler("/", localHandler)
+            .build()
+    }
+
+    private fun tryOpenAssetResponse(assetPath: String): WebResourceResponse? {
+        return try {
+            val stream = assets.open(assetPath)
+            val mime = guessMimeType(assetPath)
+            val encoding = if (isTextMime(mime)) "UTF-8" else null
+            WebResourceResponse(mime, encoding, 200, "OK", emptyMap(), stream)
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    private fun guessMimeType(path: String): String {
+        return when (path.substringAfterLast('.', "").lowercase()) {
+            "html", "htm" -> "text/html"
+            "js", "mjs", "cjs" -> "application/javascript"
+            "css" -> "text/css"
+            "json", "webmanifest" -> "application/json"
+            "svg" -> "image/svg+xml"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "ico" -> "image/x-icon"
+            "woff2" -> "font/woff2"
+            "woff" -> "font/woff"
+            "ttf" -> "font/ttf"
+            "txt" -> "text/plain"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun isTextMime(mime: String): Boolean {
+        return mime.startsWith("text/") ||
+            mime == "application/javascript" ||
+            mime == "application/json" ||
+            mime == "image/svg+xml"
     }
 
     private fun handleDoubleBackExit() {
@@ -477,12 +575,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun reloadAppFromOffline() {
-        isShowingOffline = false
+    private fun reloadLocalApp() {
+        isShowingErrorOverlay = false
         offlineView.visibility = View.GONE
         webView.visibility = View.VISIBLE
-        val target = webView.url?.takeIf { it.startsWith("https://") } ?: appUrl
-        webView.loadUrl(target)
+        webView.loadUrl(LOCAL_START_URL)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -494,9 +591,6 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         webView.onResume()
         pushAssistantStatusToWeb()
-        if (isShowingOffline && isNetworkAvailable()) {
-            reloadAppFromOffline()
-        }
     }
 
     override fun onPause() {
@@ -551,9 +645,8 @@ class MainActivity : AppCompatActivity() {
     private fun isTrustedOrigin(): Boolean {
         val currentUrl = webView.url ?: return false
         val uri = Uri.parse(currentUrl)
-        val expectedHost = appHost ?: return false
         return uri.scheme.equals("https", ignoreCase = true) &&
-            uri.host.equals(expectedHost, ignoreCase = true)
+            uri.host.equals(LOCAL_ASSET_HOST, ignoreCase = true)
     }
 
     private fun sendTokenToWeb(idToken: String) {
@@ -637,23 +730,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Native Android clipboard, share sheet, haptic feedback, and toast bridge.
+     * Native Android clipboard, share sheet, haptic feedback, toast, and backend URL bridge.
      */
     inner class PyariAppBridge {
         @JavascriptInterface
         fun isNativeApp(): Boolean = true
 
         @JavascriptInterface
+        fun getApiBaseUrl(): String = BuildConfig.PYARI_API_BASE_URL
+
+        @JavascriptInterface
         fun copyToClipboard(text: String): Boolean {
             if (text.isEmpty() || text.length > 200_000) return false
             return try {
-                var trusted = false
                 val latch = java.util.concurrent.CountDownLatch(1)
                 var copied = false
                 runOnUiThread {
                     try {
-                        trusted = isTrustedOrigin()
-                        if (trusted) {
+                        if (isTrustedOrigin()) {
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             if (cm != null) {
                                 cm.setPrimaryClip(ClipData.newPlainText(getString(R.string.app_name), text))
@@ -856,8 +950,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showOfflineState() {
-        isShowingOffline = true
+    private fun showErrorOverlay() {
+        isShowingErrorOverlay = true
         progressBar.visibility = View.GONE
         webView.visibility = View.GONE
         offlineView.visibility = View.VISIBLE

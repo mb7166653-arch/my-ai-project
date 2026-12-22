@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { buildChatApiUrl } from './apiConfig';
 import { LIMITS, type LanguageCode, type MessageRole } from './validation';
 
 export interface StreamChatMessage {
@@ -35,6 +36,7 @@ export async function streamPyariReply({
     throw new Error('Please sign in with Google to continue.');
   }
 
+  const endpointUrl = buildChatApiUrl();
   const idToken = await user.getIdToken();
 
   // Keep only the latest 30 messages within the backend character cap.
@@ -58,18 +60,29 @@ export async function streamPyariReply({
     };
   }
 
-  const response = await fetch('/api/chat', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify(body),
-    signal,
-  });
+  let response: Response;
+  try {
+    response = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new Error(
+      'Unable to reach the Pyari AI server. Please check your internet connection and verify the server is running.'
+    );
+  }
 
   if (!response.ok) {
-    let errorMessage = 'Unable to connect to Pyari AI right now. Please try again.';
+    let errorMessage =
+      response.status === 404
+        ? 'Pyari AI server endpoint was not found. Please check the configured Production Server URL.'
+        : 'Unable to connect to Pyari AI right now. Please try again.';
     try {
       const data = (await response.json()) as { error?: string };
       if (data.error) errorMessage = data.error;

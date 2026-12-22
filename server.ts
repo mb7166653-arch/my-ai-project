@@ -422,9 +422,21 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '100kb' }));
 
   // Minimal security headers without breaking iframe preview.
-  app.use((_req, res, next) => {
+  const ANDROID_BUNDLED_ORIGIN = 'https://appassets.androidplatform.net';
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    const origin = req.headers.origin;
+    if (origin === ANDROID_BUNDLED_ORIGIN && req.path.startsWith('/api/')) {
+      res.setHeader('Access-Control-Allow-Origin', ANDROID_BUNDLED_ORIGIN);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
     next();
   });
 
@@ -604,6 +616,9 @@ async function startServer(): Promise<void> {
     if (!origin) return true; // Native / non-browser clients send no Origin header.
     try {
       const originHost = new URL(origin).host.toLowerCase();
+      if (originHost === 'appassets.androidplatform.net') {
+        return true; // Official locally-bundled Android APK origin (still requires Firebase RS256 token).
+      }
       const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
         .split(',')[0]
         .trim()

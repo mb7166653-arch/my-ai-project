@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Pyari AI</string>
-    <string name="offline_title">इंटरनेट कनेक्शन नहीं है</string>
-    <string name="offline_message">कृपया अपना मोबाइल डेटा या Wi-Fi जांचें। कनेक्शन वापस आते ही Pyari AI अपने-आप खुल जाएगा।</string>
+    <string name="offline_title">इंटरनेट कनेक्शन या सर्वर उपलब्ध नहीं है</string>
+    <string name="offline_message">कृपया अपना इंटरनेट कनेक्शन जांचें और दोबारा कोशिश करें।</string>
     <string name="retry">दोबारा कोशिश करें</string>
     <string name="press_back_again">बाहर निकलने के लिए फिर से बैक दबाएँ</string>
     <string name="copied_toast">क्लिपबोर्ड में कॉपी हो गया</string>

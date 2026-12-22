@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, RefreshCw, Video, VideoOff, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { buildLiveWsUrl } from '../lib/apiConfig';
 import type { LanguageCode } from '../lib/validation';
 import { BrandMark } from './BrandMark';
 import {
@@ -513,8 +514,20 @@ export function LiveVoiceModal({ isOpen, profile, onClose }: LiveVoiceModalProps
       void inputCtx.resume().catch(() => {});
       void outputCtx.resume().catch(() => {});
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/api/live`);
+      let liveWsUrl: string;
+      try {
+        liveWsUrl = buildLiveWsUrl();
+      } catch (err) {
+        cleanupSession();
+        if (!cancelled) {
+          setErrorMessage(
+            err instanceof Error ? err.message : 'Unable to connect to the Live Voice server.'
+          );
+          setSyncedStatus('error');
+        }
+        return;
+      }
+      const ws = new WebSocket(liveWsUrl);
       wsRef.current = ws;
 
       const playAudioChunk = (base64: string) => {

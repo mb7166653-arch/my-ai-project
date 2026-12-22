@@ -1,5 +1,6 @@
 interface PyariAndroidAppBridge {
   isNativeApp?: () => boolean;
+  getApiBaseUrl?: () => string;
   copyToClipboard?: (text: string) => boolean;
   shareText?: (title: string, text: string) => boolean;
   showToast?: (message: string) => void;
