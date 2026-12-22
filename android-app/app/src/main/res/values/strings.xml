@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pyari AI</string>
+    <string name="offline_title">इंटरनेट कनेक्शन नहीं है</string>
+    <string name="offline_message">कृपया अपना मोबाइल डेटा या Wi-Fi जांचें। कनेक्शन वापस आते ही Pyari AI अपने-आप खुल जाएगा।</string>
+    <string name="retry">दोबारा कोशिश करें</string>
+    <string name="press_back_again">बाहर निकलने के लिए फिर से बैक दबाएँ</string>
+    <string name="copied_toast">क्लिपबोर्ड में कॉपी हो गया</string>
+    <string name="share_title">Pyari AI</string>
+
+    <!-- Optional Background Voice Assistant strings (only used if user enables toggle in Settings) -->
+    <string name="voice_channel_name">Pyari AI Voice Assistant</string>
+    <string name="voice_channel_description">Shown only when you enable Background Voice Assistant in Settings.</string>
+    <string name="voice_notif_title">Pyari AI Voice Assistant सक्रिय है</string>
+    <string name="voice_notif_text">माइक्रोफोन सक्रिय है · "प्यारी AI" कहें</string>
+    <string name="voice_notif_stop">बंद करें</string>
+
+    <!-- Official Android Device Admin label for explicit lock command -->
+    <string name="device_admin_label">Pyari AI Screen Lock</string>
+    <string name="device_admin_description">Allows Pyari AI to lock your phone ONLY when you explicitly say "मोबाइल लॉक कर दो".</string>
+</resources>

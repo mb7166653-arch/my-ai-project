@@ -1,0 +1,6 @@
+{
+  "name": "Pyari AI",
+  "description": "A minimal, multilingual AI chatbot powered by Google Gemini with voice input, camera AI, Google Sign-In, personalized profiles, and synced conversation history.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

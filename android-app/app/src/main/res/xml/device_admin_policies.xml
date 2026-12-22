@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<device-admin>
+    <uses-policies>
+        <!-- Only permission needed for explicit "मोबाइल लॉक कर दो" voice command. -->
+        <force-lock />
+    </uses-policies>
+</device-admin>
